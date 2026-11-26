@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>How the client loads a flow JSON and renders it</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; line-height: 1.45; color: #172b4d; }
+    table { border-collapse: collapse; width: 100%; margin: 12px 0 20px; }
+    th, td { border: 1px solid #dfe1e6; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f4f5f7; }
+    img { max-width: 100%; height: auto; }
+    pre { background: #f4f5f7; padding: 12px; overflow: auto; }
+    code { font-family: ui-monospace, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <h1>How the client loads a flow JSON and renders it</h1>
+  <p>The client does not receive a built form. It requests the product JSON, and form-js turns the schema of the current step into fields as soon as that response arrives. Typed values stay in the browser until Save or Confirm.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <thead>
+      <tr><th>Item</th><th>Value</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Client</td><td>React demo on port 5173</td></tr>
+      <tr><td>Engine</td><td>Workflow engine on port 8080</td></tr>
+      <tr><td>Flow configuration</td><td>MongoDB, database workflow-engine, collection flowConfigs</td></tr>
+      <tr><td>Draft</td><td>Redis key sale:{productId}:{customerId}, 12-hour TTL refreshed on each write</td></tr>
+      <tr><td>Form renderer</td><td>@bpmn-io/form-js-viewer</td></tr>
+    </tbody>
+  </table>
+  <p>The browser talks only to the client. Vite forwards every /api request to the engine.</p>
+
+  <h2>Where the JSON lives</h2>
+  <p>On startup the engine reads workflow-engine/src/main/resources/flows/*.json and upserts one MongoDB document per product. The document id is the productId. A document holds name, attributes, and steps. Each step holds stepKey, order, and formSchema.</p>
+  <p>formSchema is the form-js document: schemaVersion, type, id, and components. Each component has key, label, type, and optional validate and values. The current demo files are sale.json, claim.json, and insurance.json.</p>
+  <p>That document is the flow definition. It stays unchanged while a customer fills the form. Answers are a separate document in Redis. The Redis document stores one answer object per step, the current step, the furthest step reached, the status, and expiresAt.</p>
+
+  <h2>Request sequence</h2>
+  <ol>
+    <li>The browser opens localhost:5173.</li>
+    <li>The client calls GET /api/products.</li>
+    <li>The engine reads flowConfigs in MongoDB and returns sale, claim, and insurance, including the name, steps, and formSchema of each product.</li>
+    <li>The user selects Insurance and a customer, for example customer-1.</li>
+    <li>The client calls GET /api/products/insurance/draft?customerId=customer-1.</li>
+    <li>The engine looks up the Redis key sale:insurance:customer-1. When the key is missing, the engine returns 404.</li>
+    <li>The client calls POST /api/products/insurance/drafts.</li>
+    <li>The engine reads the insurance flow from MongoDB, creates a draft on productInfo, and stores it in Redis with a 12-hour TTL.</li>
+    <li>The response contains the draft plus the productInfo formSchema and its answers.</li>
+    <li>The client calls Form.importSchema. form-js renders Product line, Plan, and Policy term.</li>
+  </ol>
+  <h3>Diagram: load and render</h3>
+  <pre><code>sequenceDiagram
+  participant Browser
+  participant Client
+  participant Engine
+  participant Mongo
+  participant Redis
+
+  Browser->>Client: Open localhost:5173
+  Client->>Engine: GET /api/products
+  Engine->>Mongo: Read flowConfigs
+  Mongo-->>Engine: sale, claim, insurance
+  Engine-->>Client: Name, steps, and formSchema of each product
+  Note over Client: User selects Insurance and customer-1
+  Client->>Engine: GET /api/products/insurance/draft?customerId=customer-1
+  Engine->>Redis: GET sale:insurance:customer-1
+  Redis-->>Engine: No draft
+  Engine-->>Client: 404
+  Client->>Engine: POST /api/products/insurance/drafts
+  Engine->>Mongo: Read the insurance flow
+  Engine->>Redis: Create draft at productInfo, TTL 12 hours
+  Engine-->>Client: Draft plus productInfo formSchema and answers
+  Note over Client: Form.importSchema renders Product line, Plan, and Policy term</code></pre>
+  <p><img src="diagrams/flow-01-diagram-load-and-render.png" alt="flow-01-diagram-load-and-render"></p>
+
+  <h2>What the client requests</h2>
+  <h3>Product list</h3>
+  <p>On page load the client calls GET /api/products. The engine reads MongoDB and returns every product, including the formSchema of every step. The client uses name and the step count to draw the product buttons.</p>
+  <h3>Draft lookup</h3>
+  <p>After the user selects a product and a customer, Continue calls GET /api/products/{productId}/draft?customerId=. A missing Redis key returns 404, and the client shows that there is no draft. An existing draft returns the current step and expiresAt. Reading a draft does not extend the 12 hours.</p>
+  <h3>Open</h3>
+  <p>Start calls POST /api/products/{productId}/drafts with customerId and startFresh set to false. The engine reads the flow from MongoDB again, creates a draft on the first step, and stores it in Redis. For Insurance the first step is productInfo. The response contains the draft state and the step to render:</p>
+  <pre><code>{
+  "draft": {
+    "flowId": "generated-uuid",
+    "productId": "insurance",
+    "customerId": "customer-1",
+    "currentStepKey": "productInfo",
+    "furthestStepKey": "productInfo",
+    "status": "IN_PROGRESS",
+    "expiresAt": "2026-11-27T02:58:00Z"
+  },
+  "step": {
+    "stepKey": "productInfo",
+    "order": 1,
+    "formSchema": { "schemaVersion": 16, "type": "default", "components": [] },
+    "answers": {}
+  }
+}</code></pre>
+  <p>formSchema is the same object stored in insurance.json. answers is the map saved in Redis for that step. A new draft returns an empty map.</p>
+  <p>When startFresh is true, the engine deletes the Redis key and creates a new flowId on step 1.</p>
+
+  <h2>How the form is rendered</h2>
+  <p>The client passes step.formSchema and step.answers to the form panel. The panel creates a form-js Form bound to an empty container and calls importSchema(schema, answers). form-js walks components and draws each one from its type: select for Product line, checklist for Coverages, and textfield, number, datetime, radio, or checkbox for the other fields. When answers contains a value, form-js writes it into the component with the same key.</p>
+  <p>Rendering happens in the browser as soon as the step response arrives. There is no open channel and no periodic refresh. Each step change destroys the previous form and creates a new one, because the panel is mounted with the step key.</p>
+  <p>While the user types, form-js emits changed and the client keeps that data in memory. Save and Confirm are the only actions that send it to the engine.</p>
+
+  <h2>Save, confirm, and return</h2>
+  <table>
+    <thead>
+      <tr><th>Action</th><th>Call</th><th>Engine result</th><th>Screen result</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Save</td>
+        <td>PUT /api/products/{productId}/draft/steps/{stepKey} with customerId and answers</td>
+        <td>Writes the answers and refreshes the 12-hour TTL. The current step stays where it is.</td>
+        <td>Same form, updated expiry.</td>
+      </tr>
+      <tr>
+        <td>Confirm</td>
+        <td>form.submit(), then POST .../steps/{stepKey}/confirm</td>
+        <td>Validates in the browser first. The engine stores the answers and moves currentStepKey forward.</td>
+        <td>The response includes the next step schema and its saved answers. The client replaces the form.</td>
+      </tr>
+      <tr>
+        <td>Last step</td>
+        <td>Same confirm call on confirmation</td>
+        <td>Status becomes PENDING_CONFIRMATION. The Redis key remains. step in the response is null.</td>
+        <td>The client lists every saved answer object.</td>
+      </tr>
+      <tr>
+        <td>Business accepted</td>
+        <td>POST /api/products/{productId}/draft/ack with customerId</td>
+        <td>Deletes the Redis key. The MongoDB flow remains.</td>
+        <td>The client shows the closed screen.</td>
+      </tr>
+      <tr>
+        <td>Earlier step</td>
+        <td>GET .../draft/steps/{stepKey}?customerId=</td>
+        <td>Reads that step schema from MongoDB and that step's answers from Redis. Allowed when the step order is less than or equal to furthestStepKey.</td>
+        <td>form-js renders the step prefilled. Confirm is available only on the current step while the status is IN_PROGRESS.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>A pending draft rejects Save and Confirm with 409. Read and acknowledge remain available. Acknowledge before the draft is pending also returns 409, and the Redis key stays.</p>
+  <h3>Diagram: save, confirm, and close</h3>
+  <pre><code>sequenceDiagram
+  participant Client
+  participant FormJS
+  participant Engine
+  participant Redis
+
+  Client->>FormJS: User edits the current step
+  FormJS-->>Client: changed event, data kept in memory
+  Client->>Engine: PUT /draft/steps/{stepKey}
+  Engine->>Redis: Save answers and refresh the 12-hour TTL
+  Engine-->>Client: Same step, updated expiresAt
+  Client->>FormJS: submit()
+  FormJS-->>Client: Validated answers
+  Client->>Engine: POST /draft/steps/{stepKey}/confirm
+  Engine->>Redis: Save answers and advance currentStepKey
+  Engine-->>Client: Next step formSchema and answers
+  Note over Engine: Last step sets PENDING_CONFIRMATION and keeps the Redis key
+  Client->>Engine: POST /draft/ack
+  Engine->>Redis: Delete sale:{productId}:{customerId}</code></pre>
+  <p><img src="diagrams/flow-02-diagram-save-confirm-and-close.png" alt="flow-02-diagram-save-confirm-and-close"></p>
+
+  <h2>Insurance example</h2>
+  <p>insurance.json defines five steps, in order: productInfo, coverages, userInputs, paymentMethod, confirmation. Opening Insurance for a customer with no draft returns the productInfo schema. Its components are Product line, Plan, and Policy term. Confirming that step returns the coverages schema. Confirming confirmation stores the checkbox accepted and marks the draft pending. The policy is closed only after acknowledge.</p>
+</body>
+</html>

@@ -1,0 +1,62 @@
+{
+  "productId": "claim",
+  "name": "Claim",
+  "attributes": {
+    "flowType": "claim",
+    "channel": "web",
+    "version": 1
+  },
+  "steps": [
+    {
+      "stepKey": "reason",
+      "order": 1,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_reason",
+        "components": [
+          {
+            "key": "reason",
+            "label": "Reason",
+            "type": "textfield",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "details",
+      "order": 2,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_details",
+        "components": [
+          {
+            "key": "details",
+            "label": "Details",
+            "type": "textarea",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "closing",
+      "order": 3,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_closing",
+        "components": [
+          {
+            "key": "phone",
+            "label": "Contact phone",
+            "type": "textfield",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    }
+  ]
+}

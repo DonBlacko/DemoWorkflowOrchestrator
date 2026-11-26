@@ -1,0 +1,192 @@
+{
+  "productId": "insurance",
+  "name": "Insurance",
+  "attributes": {
+    "flowType": "insurance",
+    "channel": "web",
+    "line": "personal",
+    "version": 1
+  },
+  "steps": [
+    {
+      "stepKey": "productInfo",
+      "order": 1,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_productInfo",
+        "components": [
+          {
+            "key": "productLine",
+            "label": "Product line",
+            "type": "select",
+            "validate": { "required": true },
+            "values": [
+              { "label": "Auto", "value": "auto" },
+              { "label": "Home", "value": "home" },
+              { "label": "Travel", "value": "travel" }
+            ]
+          },
+          {
+            "key": "plan",
+            "label": "Plan",
+            "type": "select",
+            "validate": { "required": true },
+            "values": [
+              { "label": "Basic", "value": "basic" },
+              { "label": "Standard", "value": "standard" },
+              { "label": "Premium", "value": "premium" }
+            ]
+          },
+          {
+            "key": "termMonths",
+            "label": "Policy term",
+            "type": "select",
+            "validate": { "required": true },
+            "values": [
+              { "label": "6 months", "value": "6" },
+              { "label": "12 months", "value": "12" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "coverages",
+      "order": 2,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_coverages",
+        "components": [
+          {
+            "key": "selectedCoverages",
+            "label": "Coverages",
+            "type": "checklist",
+            "validate": { "required": true },
+            "values": [
+              { "label": "Third-party liability", "value": "liability" },
+              { "label": "Collision", "value": "collision" },
+              { "label": "Comprehensive", "value": "comprehensive" },
+              { "label": "Personal injury", "value": "personalInjury" },
+              { "label": "Roadside assistance", "value": "roadside" }
+            ]
+          },
+          {
+            "key": "insuredAmount",
+            "label": "Insured amount",
+            "type": "number",
+            "validate": { "required": true, "min": 1000 }
+          },
+          {
+            "key": "deductible",
+            "label": "Deductible",
+            "type": "select",
+            "validate": { "required": true },
+            "values": [
+              { "label": "250", "value": "250" },
+              { "label": "500", "value": "500" },
+              { "label": "1000", "value": "1000" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "userInputs",
+      "order": 3,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_userInputs",
+        "components": [
+          {
+            "key": "fullName",
+            "label": "Full name",
+            "type": "textfield",
+            "validate": { "required": true }
+          },
+          {
+            "key": "dateOfBirth",
+            "label": "Date of birth",
+            "type": "datetime",
+            "subtype": "date",
+            "dateLabel": "Date",
+            "validate": { "required": true }
+          },
+          {
+            "key": "email",
+            "label": "Email",
+            "type": "textfield",
+            "validate": { "required": true }
+          },
+          {
+            "key": "phone",
+            "label": "Phone",
+            "type": "textfield",
+            "validate": { "required": true }
+          },
+          {
+            "key": "address",
+            "label": "Address",
+            "type": "textarea",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "paymentMethod",
+      "order": 4,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_paymentMethod",
+        "components": [
+          {
+            "key": "paymentMethod",
+            "label": "Payment method",
+            "type": "select",
+            "validate": { "required": true },
+            "values": [
+              { "label": "Card", "value": "card" },
+              { "label": "Bank transfer", "value": "bankTransfer" },
+              { "label": "Direct debit", "value": "directDebit" }
+            ]
+          },
+          {
+            "key": "paymentFrequency",
+            "label": "Payment frequency",
+            "type": "radio",
+            "validate": { "required": true },
+            "values": [
+              { "label": "Monthly", "value": "monthly" },
+              { "label": "Annual", "value": "annual" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "confirmation",
+      "order": 5,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_confirmation",
+        "components": [
+          {
+            "text": "Confirming this step requests creation of the policy.",
+            "type": "text"
+          },
+          {
+            "key": "accepted",
+            "label": "I confirm the details and request policy creation",
+            "type": "checkbox",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "productId": "sale",
+  "name": "Sale",
+  "attributes": {
+    "flowType": "sale",
+    "channel": "web",
+    "version": 1
+  },
+  "steps": [
+    {
+      "stepKey": "customer",
+      "order": 1,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_customer",
+        "components": [
+          {
+            "key": "fullName",
+            "label": "Full name",
+            "type": "textfield",
+            "validate": { "required": true }
+          },
+          {
+            "key": "email",
+            "label": "Email",
+            "type": "textfield",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "product",
+      "order": 2,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_product",
+        "components": [
+          {
+            "key": "sku",
+            "label": "SKU",
+            "type": "textfield",
+            "validate": { "required": true }
+          },
+          {
+            "key": "quantity",
+            "label": "Quantity",
+            "type": "number",
+            "validate": { "required": true, "min": 1 }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "terms",
+      "order": 3,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_terms",
+        "components": [
+          {
+            "key": "term",
+            "label": "Term",
+            "type": "textfield",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "payment",
+      "order": 4,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_payment",
+        "components": [
+          {
+            "key": "paymentMethod",
+            "label": "Payment method",
+            "type": "textfield",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    },
+    {
+      "stepKey": "confirmation",
+      "order": 5,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_confirmation",
+        "components": [
+          {
+            "key": "accepted",
+            "label": "I confirm the sale details",
+            "type": "checkbox",
+            "validate": { "required": true }
+          }
+        ]
+      }
+    }
+  ]
+}

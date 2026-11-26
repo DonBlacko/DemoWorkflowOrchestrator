@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Workflow engine and demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; line-height: 1.45; color: #172b4d; }
+    table { border-collapse: collapse; width: 100%; margin: 12px 0 20px; }
+    th, td { border: 1px solid #dfe1e6; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f4f5f7; }
+    img { max-width: 100%; height: auto; }
+    pre { background: #f4f5f7; padding: 12px; overflow: auto; }
+    code { font-family: ui-monospace, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <h1>Workflow engine and demo</h1>
+  <p>This page describes the workflow engine in this repository, the demo that exercises it, and a way to place the same engine in a real sales channel. The engine stores the definition of a product flow and the in-progress answers of one customer. It does not render forms, it does not call a business service, and it does not decide that a policy or a sale was issued.</p>
+  <p>Version documented here: workflow-engine 0.1.0, Spring Boot 3.5.7, Java 21. Demo client uses React 19 and @bpmn-io/form-js-viewer.</p>
+
+  <h2>Contents</h2>
+  <ol>
+    <li>Scope</li>
+    <li>Repository layout</li>
+    <li>Demo runtime</li>
+    <li>Engine design</li>
+    <li>Concepts</li>
+    <li>Flow configuration</li>
+    <li>Drafts</li>
+    <li>HTTP API</li>
+    <li>Demo client</li>
+    <li>Demo products</li>
+    <li>Using the engine in a real channel</li>
+    <li>What a production environment still needs</li>
+    <li>Plan: replace form-js with JSON Forms</li>
+    <li>Java classes</li>
+    <li>Configuration and operations</li>
+  </ol>
+
+  <h2>Scope</h2>
+  <p>The repository is split so the engine can be copied out and run on its own. Everything that exists only to try the engine stays in the demo folder.</p>
+  <table>
+    <thead>
+      <tr><th>Piece</th><th>Where it lives</th><th>Role in this repository</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Workflow engine</td><td>workflow-engine</td><td>Flow catalog, draft state, REST API. This is the exportable component.</td></tr>
+      <tr><td>MongoDB and Redis</td><td>demo/docker-compose.yml</td><td>The only dockerized processes. MongoDB holds flow definitions. Redis holds drafts.</td></tr>
+      <tr><td>Demo client</td><td>demo/mfe</td><td>A React screen that calls the engine directly and renders form-js. It is not part of the engine.</td></tr>
+      <tr><td>Startup script</td><td>demo/scripts/dev-up.ps1</td><td>Starts Docker Desktop if needed, then MongoDB and Redis.</td></tr>
+    </tbody>
+  </table>
+  <p>A BFF, a Journey, and a business service are not implemented. In the demo, the client takes the place of those layers. The button Business accepted is the acknowledgement a Journey would send after the business service accepts the operation.</p>
+
+  <h2>Repository layout</h2>
+  <table>
+    <thead>
+      <tr><th>Path</th><th>Contents</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>workflow-engine/pom.xml</td><td>Maven build. Java 21, Spring Boot 3.5.7.</td></tr>
+      <tr><td>workflow-engine/src/main/resources/application.yml</td><td>Port 8080, MongoDB URI, Redis host, draft TTL, health endpoint.</td></tr>
+      <tr><td>workflow-engine/src/main/resources/flows</td><td>sale.json, claim.json, insurance.json. Loaded into MongoDB on startup.</td></tr>
+      <tr><td>workflow-engine/src/main/java/com/demoworkflow/orchestrator</td><td>api, application, domain, infra, config.</td></tr>
+      <tr><td>workflow-engine/src/test</td><td>Rules of the orchestrator, HTTP mapping, flow file reading, MongoDB round trip, Redis key.</td></tr>
+      <tr><td>demo/mfe</td><td>Vite client on port 5173. Proxies /api to localhost:8080.</td></tr>
+      <tr><td>demo/docker-compose.yml</td><td>mongo:7 on port 27017, redis:7 on port 6379.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Demo runtime</h2>
+  <p>Only MongoDB and Redis run in Docker. The engine and the client run on the host. The browser talks only to the client. Vite forwards every request that starts with /api to the engine, so the demo does not need CORS.</p>
+  <h3>Diagram: demo runtime</h3>
+  <pre><code>flowchart LR
+  Browser[Browser]
+  Client[Demo client port 5173]
+  Engine[Workflow engine port 8080]
+  Mongo[(MongoDB port 27017)]
+  Redis[(Redis port 6379)]
+  Browser --> Client
+  Client -->|/api| Engine
+  Engine --> Mongo
+  Engine --> Redis</code></pre>
+  <p><img src="diagrams/engine-01-diagram-demo-runtime.png" alt="engine-01-diagram-demo-runtime"></p>
+  <h3>Start the demo</h3>
+  <ol>
+    <li>From the repository root, run demo/scripts/dev-up.ps1. The script starts Docker Desktop when the engine is down, then runs docker compose up -d --wait from the demo folder. MongoDB and Redis are ready when the script prints their ports.</li>
+    <li>In another terminal, set JAVA_HOME to a JDK 21, go to workflow-engine, and run mvnw.cmd spring-boot:run. The engine listens on port 8080. On startup it upserts every file in classpath:flows into MongoDB.</li>
+    <li>In a third terminal, go to demo/mfe, run npm install once, then npm run dev. Open http://localhost:5173.</li>
+  </ol>
+  <p>Health is exposed at http://localhost:8080/actuator/health with details visible. The engine is ready to take traffic when that endpoint is up and the seeder has logged each product id.</p>
+  <table>
+    <thead>
+      <tr><th>Process</th><th>Where it runs</th><th>Address</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Demo client</td><td>Host, Vite</td><td>http://localhost:5173</td></tr>
+      <tr><td>Workflow engine</td><td>Host, Spring Boot</td><td>http://localhost:8080</td></tr>
+      <tr><td>MongoDB 7</td><td>Container demo-mongo-1</td><td>localhost:27017, database workflow-engine</td></tr>
+      <tr><td>Redis 7</td><td>Container demo-redis-1</td><td>localhost:6379</td></tr>
+    </tbody>
+  </table>
+  <p>The MongoDB volume is named by Compose as orchestrator-mongo. Flow documents survive a container restart. Redis has no volume in this compose file, so a Redis container recreation drops drafts. Flow configuration in MongoDB remains.</p>
+  <h3>Diagram: deployment</h3>
+  <pre><code>flowchart LR
+  subgraph demo [Demo]
+    direction TB
+    Browser[Browser] --> Client[Client on the host]
+    Client --> EngineDemo[Engine on the host]
+    EngineDemo --> MongoDemo[(MongoDB with volume)]
+    EngineDemo --> RedisDemo[(Redis without volume)]
+  end
+  subgraph channel [Proposed channel]
+    direction TB
+    Channel[Channel] --> BFF[BFF] --> Journey[Journey]
+    Journey --> Engines[Engine instances]
+    Journey --> Business[Business service]
+    Engines --> MongoProd[(MongoDB)]
+    Engines --> RedisProd[(Redis)]
+  end</code></pre>
+  <p><img src="diagrams/engine-11-diagram-deployment.png" alt="Deployment, demo and proposed channel"></p>
+
+  <h2>Engine design</h2>
+  <p>The engine is a small hexagonal core. FlowOrchestrator is the only place that applies flow rules. It depends on two ports: FlowCatalog for definitions and DraftStore for drafts. It does not know HTTP, MongoDB, or Redis. The clock and the draft TTL are injected. The clock used in the demo is system UTC.</p>
+  <table>
+    <thead>
+      <tr><th>Package</th><th>Responsibility</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>domain</td><td>FlowDefinition, FlowStep, Draft, DraftStatus, StepAnswer, Identity, RequestException.</td></tr>
+      <tr><td>application</td><td>FlowOrchestrator and the ports FlowCatalog and DraftStore.</td></tr>
+      <tr><td>api</td><td>REST controllers and the JSON records they return. Translates RequestException into HTTP status and an error body.</td></tr>
+      <tr><td>infra.mongo</td><td>MongoFlowCatalog. Collection flowConfigs. Document id is the productId.</td></tr>
+      <tr><td>infra.redis</td><td>RedisDraftStore. One string value per draft, with a TTL.</td></tr>
+      <tr><td>infra.seed</td><td>FlowSeeder. On startup, reads classpath:flows/*.json and upserts each flow.</td></tr>
+      <tr><td>config</td><td>Wires the orchestrator, the UTC clock, and orchestrator.draft-ttl.</td></tr>
+    </tbody>
+  </table>
+  <h3>Diagram: dependencies inside the engine</h3>
+  <pre><code>flowchart TB
+  API[REST adapters]
+  Orch[FlowOrchestrator]
+  Catalog[FlowCatalog]
+  Drafts[DraftStore]
+  Mongo[MongoFlowCatalog]
+  Redis[RedisDraftStore]
+  API --> Orch
+  Orch --> Catalog
+  Orch --> Drafts
+  Mongo --> Catalog
+  Redis --> Drafts</code></pre>
+  <p><img src="diagrams/engine-02-diagram-dependencies-inside-the-engine.png" alt="engine-02-diagram-dependencies-inside-the-engine"></p>
+  <h3>What the engine is responsible for</h3>
+  <ul>
+    <li>Serving the catalog of products and the form-js schema of each step.</li>
+    <li>Opening one draft per product and customer, on the first step, with a new flowId.</li>
+    <li>Resuming that draft inside the retention window.</li>
+    <li>Storing the answers of a step without moving the current step.</li>
+    <li>Confirming only the current step, then advancing the pointer, or marking the draft pending when the step is the last one.</li>
+    <li>Letting the caller read any step already reached, with the schema from MongoDB and the answers from Redis.</li>
+    <li>Deleting the draft only when the caller acknowledges a draft that is pending confirmation.</li>
+    <li>Letting Redis delete an abandoned draft when the TTL elapses.</li>
+  </ul>
+  <h3>What the engine does not do</h3>
+  <ul>
+    <li>It does not render the form. form-js runs in the client.</li>
+    <li>It does not validate the answers against the form schema. Required and min are enforced by form-js in the browser before confirm. The engine stores the answer map it receives.</li>
+    <li>It does not call a policy, claim, or payment service.</li>
+    <li>It does not authenticate the caller. customerId is a field of the request.</li>
+    <li>It does not send the 12-hour message. It returns expiresAt. The caller decides how to show it.</li>
+    <li>It does not keep a history of edits. A new save of a step replaces that step's payload.</li>
+    <li>It does not issue the business result. Acknowledge means the caller has finished and the draft can be removed.</li>
+  </ul>
+
+  <h2>Concepts</h2>
+  <table>
+    <thead>
+      <tr><th>Term</th><th>Meaning in this engine</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Product</td><td>One sellable or serviceable item. Identified by productId. One product has one flow.</td></tr>
+      <tr><td>Flow</td><td>The ordered steps of that product, plus free-form attributes such as flowType, channel, and version.</td></tr>
+      <tr><td>Step</td><td>One screen in the flow. Identified by stepKey. order starts at 1 and has no gaps. The step carries a form-js schema.</td></tr>
+      <tr><td>formSchema</td><td>The form-js document for that step: schemaVersion, type, id, and components. Each component has a key. Submitted answers are a flat object keyed by those component keys.</td></tr>
+      <tr><td>Draft</td><td>One in-progress execution for a product and a customer. It holds the current step, the furthest step reached, the status, and the answers saved so far.</td></tr>
+      <tr><td>flowId</td><td>A UUID created when a draft is opened. startFresh creates a new flowId. Resume keeps the same flowId.</td></tr>
+      <tr><td>customerId</td><td>The caller-supplied identity of the person. Together with productId it selects the single draft.</td></tr>
+      <tr><td>currentStepKey</td><td>The step that can be confirmed. Save does not move it. Confirm of a non-final step moves it to the next step.</td></tr>
+      <tr><td>furthestStepKey</td><td>The furthest step the customer may open. It moves forward together with currentStepKey on confirm. Going back and editing an earlier step does not move it backward.</td></tr>
+    </tbody>
+  </table>
+  <h3>Diagram: stored documents</h3>
+  <pre><code>flowchart LR
+  subgraph mongo [MongoDB flowConfigs]
+    direction TB
+    Doc["Document id = productId"] --> Meta[name and attributes]
+    Doc --> Steps[steps]
+    Steps --> Step[stepKey, order, formSchema]
+  end
+  subgraph redis [Redis draft key]
+    direction TB
+    Key[Key TTL from the last write] --> DraftMeta[flowId, status, pointers, expiresAt]
+    Key --> Answers[answers by stepKey]
+    Answers --> Payload[payload and submittedAt]
+  end</code></pre>
+  <p><img src="diagrams/engine-10-diagram-stored-documents.png" alt="MongoDB flow document and Redis draft"></p>
+
+  <h2>Flow configuration</h2>
+  <p>A flow file is the document stored in MongoDB. The seeder reads it with Jackson into a FlowDefinition. On each request the catalog reads that document back from MongoDB. The running engine does not watch the files on disk.</p>
+  <pre><code>{
+  "productId": "insurance",
+  "name": "Insurance",
+  "attributes": {
+    "flowType": "insurance",
+    "channel": "web",
+    "line": "personal",
+    "version": 1
+  },
+  "steps": [
+    {
+      "stepKey": "productInfo",
+      "order": 1,
+      "formSchema": {
+        "schemaVersion": 16,
+        "type": "default",
+        "id": "Form_productInfo",
+        "components": []
+      }
+    }
+  ]
+}</code></pre>
+  <p>attributes is an open map. The engine stores it and returns it. It does not branch the flow on those values. Steps are sorted by order when the definition is built.</p>
+  <h3>Rules enforced when a flow is loaded</h3>
+  <ul>
+    <li>productId and name are required.</li>
+    <li>There is at least one step.</li>
+    <li>Orders are 1, 2, 3, and so on, with no gaps and no duplicates.</li>
+    <li>stepKey values are unique inside the product.</li>
+    <li>Each formSchema has a non-empty components array. The engine checks that the array exists. It does not check component types.</li>
+    <li>productId and stepKey, when used on the API, must match the identity pattern: 1 to 64 characters, starting with a letter or digit, then letters, digits, dot, hyphen, or underscore. A space is rejected.</li>
+  </ul>
+  <p>An invalid file fails while the seeder is building the definition, which fails startup. The demo files use schemaVersion 16. Component types used by the demo are textfield, textarea, number, checkbox, select, radio, checklist, datetime, and text. text is a static paragraph and has no answer key.</p>
+  <h3>How files reach MongoDB</h3>
+  <p>FlowSeeder runs once at startup. It lists classpath:flows/*.json, parses each file, and replaceOne with upsert on _id = productId. Collection name: flowConfigs. Database name: workflow-engine, from the MongoDB URI.</p>
+  <p>The seeder does not delete documents whose files were removed. Retiring a product means deleting that _id from flowConfigs. A Maven restart copies resources into target/classes and does not remove a file that disappeared from src. If a product file is deleted, also delete target/classes/flows/that-file.json or run a clean build, then delete the MongoDB document.</p>
+  <p>There is no admin endpoint to publish a flow. In this demo, publishing means editing a JSON file and restarting the engine, or writing the same document shape to flowConfigs. The live catalog read uses MongoDB, so a document written directly to the collection is visible on the next GET without a restart. The next startup upserts the classpath files again and overwrites those product ids.</p>
+  <h3>Diagram: catalog and an open draft</h3>
+  <pre><code>sequenceDiagram
+  participant File as Flow file
+  participant Seeder
+  participant Mongo
+  participant Engine
+  participant Redis
+  File->>Seeder: Read at startup
+  Seeder->>Mongo: Upsert by productId
+  Note over Seeder,Mongo: A removed file is not deleted
+  Engine->>Mongo: Read the current schema
+  Engine->>Redis: Read pointers and answers
+  Note over Engine: The draft keeps its answers and sees the new schema</code></pre>
+  <p><img src="diagrams/engine-12-diagram-catalog-and-open-draft.png" alt="Catalog publish beside an open draft"></p>
+
+  <h2>Drafts</h2>
+  <p>The Redis key is sale:{productId}:{customerId}. The prefix is fixed. It does not change per product, so an insurance draft for customer-1 is sale:insurance:customer-1. The value is a JSON object. The Redis TTL is the retention: orchestrator.draft-ttl, 12 hours in the demo.</p>
+  <h3>Diagram: draft states</h3>
+  <pre><code>stateDiagram-v2
+  [*] --> IN_PROGRESS: POST /drafts
+  IN_PROGRESS --> IN_PROGRESS: Save, or confirm a non-final step
+  IN_PROGRESS --> PENDING_CONFIRMATION: Confirm the last step
+  PENDING_CONFIRMATION --> [*]: POST /draft/ack
+  IN_PROGRESS --> [*]: TTL elapses, or startFresh
+  PENDING_CONFIRMATION --> [*]: TTL elapses, or startFresh</code></pre>
+  <p><img src="diagrams/engine-03-diagram-draft-states.png" alt="engine-03-diagram-draft-states"></p>
+  <h3>Fields stored in Redis</h3>
+  <table>
+    <thead>
+      <tr><th>Field</th><th>Meaning</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>flowId</td><td>UUID of this execution.</td></tr>
+      <tr><td>productId, customerId</td><td>The pair that forms the key.</td></tr>
+      <tr><td>currentStepKey</td><td>Step that confirm will accept.</td></tr>
+      <tr><td>furthestStepKey</td><td>Highest step that read and save will accept.</td></tr>
+      <tr><td>status</td><td>IN_PROGRESS or PENDING_CONFIRMATION.</td></tr>
+      <tr><td>answers</td><td>Map of stepKey to payload plus submittedAt. The payload is the flat answer object for that step.</td></tr>
+      <tr><td>expiresAt</td><td>Written on save. On read, the engine replaces it with now plus the remaining Redis TTL when Redis still reports a positive TTL.</td></tr>
+    </tbody>
+  </table>
+  <h3>Retention rules</h3>
+  <ul>
+    <li>Every Redis write sets the TTL again to the full draft-ttl. Save, confirm, open of a new draft, and acknowledge's preceding writes all refresh it. The 12 hours run from the last write.</li>
+    <li>Reading a draft or a step does not refresh the TTL.</li>
+    <li>Opening an existing draft with startFresh false does not refresh the TTL. It returns the draft and the current step.</li>
+    <li>When the TTL elapses, Redis deletes the key. The next read is a missing draft. The flow definition in MongoDB is untouched.</li>
+    <li>Confirming the last step does not delete the key. The status becomes PENDING_CONFIRMATION and the answers stay. That is the handoff to the business layer. If the business call fails, the caller can read the draft and try again until the TTL elapses.</li>
+    <li>POST /draft/ack deletes the key only when the status is PENDING_CONFIRMATION. It returns 204 and an empty body. The flow definition stays in MongoDB.</li>
+    <li>startFresh true deletes the key and creates a new draft at step 1 with a new flowId, even if the previous draft was pending.</li>
+  </ul>
+  <h3>Diagram: resume and the 12 hours</h3>
+  <pre><code>sequenceDiagram
+  participant Client
+  participant Engine
+  participant Redis
+  Client->>Engine: Read the draft or an earlier step
+  Engine->>Redis: GET
+  Note over Redis: TTL unchanged
+  Client->>Engine: Save an earlier step
+  Engine->>Redis: Write that step, TTL back to 12 hours
+  Note over Engine: currentStepKey stays
+  Client->>Engine: Confirm the current step
+  Engine->>Redis: Write answers, move both pointers, TTL 12 hours</code></pre>
+  <p><img src="diagrams/engine-13-diagram-resume-and-retention.png" alt="Read does not extend the draft, a write does"></p>
+  <h3>One draft per product and customer</h3>
+  <p>The key has no third dimension. The same customer can hold a sale draft and an insurance draft at the same time, because the product id differs. The same customer cannot hold two insurance drafts. A second open resumes the existing one. startFresh replaces it. Two customers of the same product have two keys and do not see each other's answers.</p>
+  <h3>What each write changes</h3>
+  <table>
+    <thead>
+      <tr><th>Operation</th><th>Answers</th><th>currentStepKey</th><th>furthestStepKey</th><th>Status</th><th>TTL</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Open, no draft</td><td>Empty</td><td>First step</td><td>First step</td><td>IN_PROGRESS</td><td>Set</td></tr>
+      <tr><td>Save on a reached step</td><td>That step's payload is replaced</td><td>Unchanged</td><td>Unchanged</td><td>Unchanged</td><td>Refreshed</td></tr>
+      <tr><td>Confirm the current step, and a next step exists</td><td>That step's payload is replaced</td><td>Next step</td><td>Next step</td><td>IN_PROGRESS</td><td>Refreshed</td></tr>
+      <tr><td>Confirm the current step, and it is the last</td><td>That step's payload is replaced</td><td>Stays on the last step</td><td>Stays on the last step</td><td>PENDING_CONFIRMATION</td><td>Refreshed</td></tr>
+      <tr><td>Acknowledge</td><td>Key deleted</td><td></td><td></td><td></td><td>Key deleted</td></tr>
+    </tbody>
+  </table>
+  <p>Save and confirm are rejected with 409 when the status is PENDING_CONFIRMATION. Read of the draft and of any reached step still works, so a caller can retry the business operation with the stored answers. Confirm is rejected with 409 when the step is not the current step, including when the caller confirms an earlier step after moving forward. Save of a step beyond furthestStepKey is rejected with 409. A step key that is not in the flow is 404.</p>
+  <p>submittedAt is stored in Redis on each save and confirm. The HTTP draft payload returns the answer maps only. submittedAt is not part of the API response in this version. The field resumable on the draft response is always true.</p>
+
+  <h2>HTTP API</h2>
+  <p>Base path: /api/products. JSON in and JSON out, except acknowledge, which returns 204 and no body. Errors use {"code","message"}. code is the RequestException kind, or INVALID_REQUEST, or INTERNAL.</p>
+  <h3>Identity</h3>
+  <p>productId, customerId, and stepKey must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}. The demo customer id customer-1 is valid. A display name with a space is rejected with 400 INVALID_REQUEST.</p>
+  <h3>Endpoints</h3>
+  <table>
+    <thead>
+      <tr><th>Method and path</th><th>Body or query</th><th>Success</th><th>What it does</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>GET /api/products</td><td>None</td><td>200, array of products</td><td>Every flow in MongoDB, including attributes and the formSchema of every step.</td></tr>
+      <tr><td>GET /api/products/{productId}</td><td>None</td><td>200, one product</td><td>The same shape for one product.</td></tr>
+      <tr><td>GET /api/products/{productId}/draft?customerId=</td><td>customerId query, required</td><td>200, draft</td><td>The draft without a step schema. 404 when the Redis key is missing. Does not refresh the TTL.</td></tr>
+      <tr><td>POST /api/products/{productId}/drafts</td><td>{"customerId","startFresh"}</td><td>200, draft plus step</td><td>startFresh false resumes the current step or creates the draft. startFresh true replaces it. Omitted startFresh means false.</td></tr>
+      <tr><td>GET /api/products/{productId}/draft/steps/{stepKey}?customerId=</td><td>customerId query, required</td><td>200, draft plus step</td><td>Schema of that step and its saved answers, when the step has been reached.</td></tr>
+      <tr><td>PUT /api/products/{productId}/draft/steps/{stepKey}</td><td>{"customerId","answers"}</td><td>200, draft plus step</td><td>Saves answers for a reached step. Does not advance.</td></tr>
+      <tr><td>POST /api/products/{productId}/draft/steps/{stepKey}/confirm</td><td>{"customerId","answers"}</td><td>200, draft, pendingConfirmation, step</td><td>Confirms the current step. step is the next step, or null when this was the last step. pendingConfirmation is true only on the last step.</td></tr>
+      <tr><td>POST /api/products/{productId}/draft/ack</td><td>{"customerId"}</td><td>204, empty</td><td>Deletes the Redis key when the draft is pending.</td></tr>
+    </tbody>
+  </table>
+  <p>A step response contains stepKey, order, formSchema, and answers. answers is the object for that step, or an empty object when nothing has been saved. A confirm response adds pendingConfirmation. On a non-final confirm, step is the next step and its answers, so the client can render the next form immediately. On the final confirm, step is null and draft.answers contains every step payload.</p>
+  <h3>Error codes</h3>
+  <table>
+    <thead>
+      <tr><th>HTTP</th><th>code</th><th>When</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>404</td><td>UNKNOWN_FLOW</td><td>productId is not in MongoDB.</td></tr>
+      <tr><td>404</td><td>DRAFT_NOT_FOUND</td><td>No Redis key for that product and customer.</td></tr>
+      <tr><td>404</td><td>UNKNOWN_STEP</td><td>The step key is not part of the product flow.</td></tr>
+      <tr><td>400</td><td>INVALID_REQUEST</td><td>An id fails the identity pattern, a required field is missing, or the body is not JSON. customerId is required on the draft query.</td></tr>
+      <tr><td>409</td><td>STEP_NOT_REACHED</td><td>Read or save of a step beyond furthestStepKey.</td></tr>
+      <tr><td>409</td><td>STEP_NOT_CURRENT</td><td>Confirm of a step that is not currentStepKey.</td></tr>
+      <tr><td>409</td><td>DRAFT_CLOSED</td><td>Save or confirm while status is PENDING_CONFIRMATION.</td></tr>
+      <tr><td>409</td><td>DRAFT_NOT_PENDING</td><td>Acknowledge before the last step has been confirmed.</td></tr>
+      <tr><td>500</td><td>INTERNAL</td><td>Unexpected failure. The response message is Internal engine error. The stack is logged on the engine.</td></tr>
+    </tbody>
+  </table>
+  <p>The demo client treats 404 on the draft lookup as "there is no draft" and stays on the start screen. Other errors are shown as the message text from the engine.</p>
+
+  <h2>Demo client</h2>
+  <p>The client is demo/mfe. It is a single screen with six states: choose, missing, resume, step, pending, and done. It calls the engine through demo/mfe/src/api.js. FormPanel creates a form-js Form, calls importSchema(schema, answers), and listens to changed. Typed values stay in the browser until Save or Confirm.</p>
+  <table>
+    <thead>
+      <tr><th>Screen</th><th>What the user sees</th><th>Engine call</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>choose</td><td>Customer id and one button per product, with the step count.</td><td>GET /api/products on load. Continue calls GET draft.</td></tr>
+      <tr><td>missing</td><td>There is no draft. Start.</td><td>404 on GET draft. Start calls POST /drafts with startFresh false.</td></tr>
+      <tr><td>resume</td><td>Current step key and expiry. Resume or Start over.</td><td>Resume calls GET the current step. Start over calls POST /drafts with startFresh true.</td></tr>
+      <tr><td>step</td><td>Step buttons up to the furthest step, the form, Save, and Confirm on the current step only.</td><td>Save calls PUT. Confirm calls form.submit() and, when form-js reports no errors, POST confirm.</td></tr>
+      <tr><td>pending</td><td>Every saved answer object, Business accepted, and Start over.</td><td>Shown when confirm returns pendingConfirmation true, or when the looked-up draft is already PENDING_CONFIRMATION. Business accepted calls POST ack.</td></tr>
+      <tr><td>done</td><td>The draft was deleted. The flow configuration stays in MongoDB.</td><td>Shown after ack returns 204.</td></tr>
+    </tbody>
+  </table>
+  <p>The pending and done copy in the client says "sale" for every product, including Insurance and Claim. That wording is in the client, not in the engine. The engine status is PENDING_CONFIRMATION regardless of product.</p>
+  <p>Confirm is hidden when the open step is not the current step, or when the draft is pending. Earlier steps stay readable and prefilled. Saving an earlier step refreshes the 12 hours and leaves the current step where it is. The client shows that notice after a successful save.</p>
+  <p>There is no open connection and no polling. The form is replaced when the step key changes, because FormPanel is mounted with that key. A schema that form-js cannot import shows the exception message in the form panel.</p>
+  <h3>Diagram: load and render</h3>
+  <pre><code>sequenceDiagram
+  participant Browser
+  participant Client
+  participant Engine
+  participant Mongo
+  participant Redis
+  Browser->>Client: Open localhost:5173
+  Client->>Engine: GET /api/products
+  Engine->>Mongo: Read flowConfigs
+  Mongo-->>Engine: sale, claim, insurance
+  Engine-->>Client: Name, steps, and formSchema of each product
+  Note over Client: User selects Insurance and customer-1
+  Client->>Engine: GET /api/products/insurance/draft?customerId=customer-1
+  Engine->>Redis: GET sale:insurance:customer-1
+  Redis-->>Engine: No draft
+  Engine-->>Client: 404
+  Client->>Engine: POST /api/products/insurance/drafts
+  Engine->>Mongo: Read the insurance flow
+  Engine->>Redis: Create draft at productInfo, TTL 12 hours
+  Engine-->>Client: Draft plus productInfo formSchema and answers
+  Note over Client: Form.importSchema renders Product line, Plan, and Policy term</code></pre>
+  <p><img src="diagrams/engine-04-diagram-load-and-render.png" alt="engine-04-diagram-load-and-render"></p>
+  <h3>Diagram: save, confirm, and close</h3>
+  <pre><code>sequenceDiagram
+  participant Client
+  participant FormJS
+  participant Engine
+  participant Redis
+  Client->>FormJS: User edits the current step
+  FormJS-->>Client: changed event, data kept in memory
+  Client->>Engine: PUT save step
+  Engine->>Redis: Save answers and refresh the 12-hour TTL
+  Engine-->>Client: Same step, updated expiresAt
+  Client->>FormJS: submit()
+  FormJS-->>Client: Validated answers
+  Client->>Engine: POST confirm step
+  Engine->>Redis: Save answers and advance currentStepKey
+  Engine-->>Client: Next step formSchema and answers
+  Note over Engine: Last step sets PENDING_CONFIRMATION and keeps the Redis key
+  Client->>Engine: POST /draft/ack
+  Engine->>Redis: Delete the draft key</code></pre>
+  <p><img src="diagrams/engine-05-diagram-save-confirm-and-close.png" alt="engine-05-diagram-save-confirm-and-close"></p>
+
+  <h2>Demo products</h2>
+  <p>The three files under workflow-engine/src/main/resources/flows are the catalog of this demo. Field labels are English. The engine does not translate them.</p>
+  <table>
+    <thead>
+      <tr><th>productId</th><th>Steps, in order</th><th>What the customer fills</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>sale</td><td>customer, product, terms, payment, confirmation</td><td>Full name and email. SKU and quantity. Term. Payment method. A checkbox that confirms the sale details.</td></tr>
+      <tr><td>claim</td><td>reason, details, closing</td><td>Reason. Details. Contact phone.</td></tr>
+      <tr><td>insurance</td><td>productInfo, coverages, userInputs, paymentMethod, confirmation</td><td>Product line, plan, and policy term. Coverages, insured amount, and deductible. Full name, date of birth, email, phone, and address. Payment method and frequency. A checkbox that requests policy creation.</td></tr>
+    </tbody>
+  </table>
+  <p>Insurance confirmation stores the checkbox under the key accepted. The engine does not create a policy at that moment. The draft becomes pending. The demo client then offers Business accepted, which only deletes the Redis key.</p>
+
+  <h2>Using the engine in a real channel</h2>
+  <p>The intended place of this engine is behind the channel, not in the browser as a public API. The demo calls it directly so the flow can be tried without building the other systems. In a channel, those systems keep the jobs they already have. The engine keeps flow state and the form schemas.</p>
+  <h3>Diagram: proposed channel</h3>
+  <pre><code>flowchart LR
+  Channel[Channel MFE]
+  BFF[BFF]
+  Journey[Journey]
+  Engine[Workflow engine]
+  Business[Business service]
+  Mongo[(MongoDB flow config)]
+  Redis[(Redis drafts)]
+  Channel --> BFF
+  BFF --> Journey
+  Journey --> Engine
+  Journey --> Business
+  Engine --> Mongo
+  Engine --> Redis</code></pre>
+  <p><img src="diagrams/engine-06-diagram-proposed-channel.png" alt="engine-06-diagram-proposed-channel"></p>
+  <table>
+    <thead>
+      <tr><th>System</th><th>Keeps</th><th>Does not take from the engine</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Channel MFE</td><td>Session, layout, and form-js rendering of the schema the Journey returns.</td><td>Flow rules, TTL, and the decision to issue a policy.</td></tr>
+      <tr><td>BFF</td><td>Authentication, the customer id taken from the session, and a narrow API for the channel.</td><td>A customer id typed by the browser. The demo field exists only because there is no session.</td></tr>
+      <tr><td>Journey</td><td>The channel use case. It opens and saves drafts, calls the business service when the engine reports pending confirmation, and calls ack only after that call succeeds.</td><td>Storage of the flow JSON and of the draft. It asks the engine.</td></tr>
+      <tr><td>Workflow engine</td><td>Catalog, step pointer, answers, expiry, and the pending handoff.</td><td>The business transaction.</td></tr>
+      <tr><td>Business service</td><td>Pricing, underwriting, policy creation, payment capture, claim registration. The durable business record.</td><td>The 12-hour draft. That copy is disposable once the business service has accepted.</td></tr>
+    </tbody>
+  </table>
+  <h3>Insurance, as the channel would run it</h3>
+  <ol>
+    <li>A catalog process has already stored the insurance flow in MongoDB. The channel does not ship insurance.json inside the MFE.</li>
+    <li>The customer starts a quote. The BFF resolves the authenticated customer id and the Journey calls POST /api/products/insurance/drafts.</li>
+    <li>The Journey returns the current step schema and answers to the MFE. form-js renders productInfo. The same pattern repeats for coverages, userInputs, and paymentMethod.</li>
+    <li>On each partial exit, the channel calls save. The customer can leave and come back while expiresAt is in the future. The channel formats that instant. The engine does not send a message.</li>
+    <li>The customer can reopen an earlier step. The Journey calls GET the step. form-js prefills it. Confirm stays available only on the current step.</li>
+    <li>Confirming confirmation makes the draft PENDING_CONFIRMATION. The response includes every answer and no next step. The Journey now calls the policy business service with those answers and the flowId.</li>
+    <li>If the business service accepts, the Journey calls POST /draft/ack. Redis deletes sale:insurance:{customerId}. The issued policy lives in the business service, not in the engine.</li>
+    <li>If the business service rejects, the Journey does not call ack. The draft remains. The customer can correct a reached step, confirm the current step again only while it is still the current step, or the Journey can startFresh after the customer agrees to discard the quote. A retry of the business call can use the pending draft without asking the customer to type everything again.</li>
+    <li>If the customer never returns and nobody writes the draft, Redis deletes it 12 hours after the last write. No batch job in the engine performs that delete.</li>
+  </ol>
+  <h3>Diagram: handoff on the last step</h3>
+  <pre><code>sequenceDiagram
+  participant Channel
+  participant Journey
+  participant Engine
+  participant Business
+  Channel->>Journey: Confirm the last step
+  Journey->>Engine: POST confirm
+  Engine-->>Journey: pendingConfirmation true, all answers
+  Journey->>Business: Create the policy with flowId and answers
+  alt Business accepts
+    Business-->>Journey: Accepted
+    Journey->>Engine: POST ack
+    Engine-->>Journey: 204
+    Journey-->>Channel: Policy issued
+  else Business rejects
+    Business-->>Journey: Rejected
+    Journey-->>Channel: Draft kept, customer can retry
+  end</code></pre>
+  <p><img src="diagrams/engine-07-diagram-handoff-on-the-last-step.png" alt="engine-07-diagram-handoff-on-the-last-step"></p>
+  <p>The same shape fits sale and claim. The product id and the business service on the last step change. Sale would call an order service. Claim would call a claim registration service. The engine stays the same, because the flow definition is data.</p>
+  <h3>Where form-js sits</h3>
+  <p>The schema is authored with the flow, stored in MongoDB, and returned on the step payload. The channel imports it with the form-js viewer and the answers object. The channel should keep using the viewer, not a form builder, in production: the builder is an authoring tool, and the runtime dependency of this demo is the viewer. Component keys are the contract with the business service. Renaming a key changes the answer payload. Adding a step in the middle requires renumbering from 1 with no gaps, which is a new version of the flow document.</p>
+  <h3>Draft key in a real quote</h3>
+  <p>The demo key is enough when one customer has at most one open execution of a product. A customer who may hold two insurance quotes at once needs a third id in the key, for example a quote id created by the Journey. That change is a new key shape. This version does not have it. Until it exists, the Journey must treat product plus customer as one open draft and use startFresh only when the previous execution should be discarded.</p>
+
+  <h2>What a production environment still needs</h2>
+  <p>The items below are not implemented. They are the gap between this demo and a channel that can rely on the engine.</p>
+  <table>
+    <thead>
+      <tr><th>Topic</th><th>What the demo does</th><th>What a real environment needs</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Access</td><td>The API is open on port 8080. The client sends any customerId.</td><td>The engine is reachable only from the Journey or the BFF. The customer id comes from the authenticated session. Network policy, TLS, and credentials on MongoDB and Redis.</td></tr>
+      <tr><td>Answer validation</td><td>form-js validates in the browser on confirm. Save sends the in-memory object as-is. The engine does not read the schema to check required fields.</td><td>The Journey or the engine validates the payload against the step schema before it is treated as confirmed. The business service validates again before it issues the policy.</td></tr>
+      <tr><td>Concurrent quotes</td><td>One Redis key per product and customer.</td><td>A quote id in the key when a customer may have more than one open execution of the same product.</td></tr>
+      <tr><td>Catalog publishing</td><td>JSON files on the classpath, upserted at startup. Removed files are not deleted from MongoDB.</td><td>A publish step that upserts a versioned flow and retires the previous product id on purpose. The channel reads MongoDB through the engine, not from a file in the MFE build.</td></tr>
+      <tr><td>Flow versions</td><td>attributes.version is stored and ignored by the rules. A restart overwrites the document.</td><td>A rule for which version an open draft keeps. Changing a schema under an open draft changes the form the customer sees on the next read, because the schema is always read from the current MongoDB document.</td></tr>
+      <tr><td>Edit history</td><td>The latest payload of each step, plus one submittedAt that the API does not return.</td><td>An audit trail if compliance needs every change, not only the last value.</td></tr>
+      <tr><td>Business record</td><td>Ack deletes the draft. Nothing else is written.</td><td>The business service persists the issued policy, order, or claim before ack. After ack, the engine no longer has the answers.</td></tr>
+      <tr><td>Expiry notice</td><td>The client prints expiresAt.</td><td>The channel copies that instant into its own message. A reminder campaign, if required, is a separate job reading expiry. It is not in the engine.</td></tr>
+      <tr><td>Failure of Redis or MongoDB</td><td>The call fails and the API returns 500.</td><td>Timeouts, retries at the Journey for safe reads, and no ack when the business call outcome is unknown. Ack is safe to retry only if a second ack on a missing draft is defined. Today a second ack is 404 DRAFT_NOT_FOUND.</td></tr>
+      <tr><td>Scale-out</td><td>One engine process on the host.</td><td>The process holds no draft in memory, so more than one engine instance can share the same MongoDB and Redis. That property is a consequence of the design. This demo has not been run as a cluster.</td></tr>
+      <tr><td>Observation</td><td>Startup logs for each seeded product, an info log when a draft becomes pending, an info log when it is closed, and /actuator/health.</td><td>Correlation of flowId across Journey and the business service, metrics for confirm and ack, and alerts on Redis memory and MongoDB.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Plan: replace form-js with JSON Forms</h2>
+  <p>This plan keeps the engine as it is and replaces the form renderer. form-js is one way to turn a JSON document into inputs. JSON Forms (jsonforms.io) is another. The draft, the step pointer, the 12-hour TTL, confirm, and ack do not move. What changes is the document stored in formSchema and the React panel that paints it.</p>
+  <p>JSON Forms is a renderer, the same role as @bpmn-io/form-js-viewer. It takes three JSON values: a JSON Schema that describes the data, a UI schema that describes the layout, and a data object that holds the answers. The data object is the same idea as the answers map this engine already stores per step. Packages for the client: @jsonforms/core, @jsonforms/react, and @jsonforms/vanilla-renderers. Vanilla keeps Material UI out of the demo. The engine does not depend on those packages.</p>
+  <p>The reason to switch, if a channel does it, is the data contract. JSON Schema is something a Java service can validate on its own. form-js schema is not. Today FlowStep only checks that formSchema.components is a non-empty list, and the error text says "form-js components". Confirm stores whatever map the client sends. With JSON Schema, confirm can reject a payload that misses a required property before the pointer moves.</p>
+
+  <h3>What stays</h3>
+  <ul>
+    <li>FlowOrchestrator rules: one draft per product and customer, save does not advance, only the current step can be confirmed, the last confirm sets PENDING_CONFIRMATION, ack deletes the Redis key.</li>
+    <li>HTTP paths, status codes, and the draft JSON. answers is still the object for that step.</li>
+    <li>MongoDB collection flowConfigs and the Redis key sale:{productId}:{customerId}.</li>
+    <li>Step order, stepKey, and the rule that orders are 1..n with no gaps.</li>
+    <li>The channel shape. The Journey still returns the step document to the MFE. The MFE still renders it. The business service still runs only after the last confirm, and ack still waits for that call to succeed.</li>
+  </ul>
+
+  <h3>What changes</h3>
+  <table>
+    <thead>
+      <tr><th>Place</th><th>Today</th><th>After the switch</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>formSchema inside each step</td><td>form-js document: schemaVersion, components, key, label, type.</td><td>Two objects: schema (JSON Schema) and uischema (JSON Forms layout). A renderer field says jsonforms.</td></tr>
+      <tr><td>FlowStep</td><td>Rejects a schema that has no components list.</td><td>Accepts a JSON Schema whose type is object and whose properties are not empty. During the migration it also still accepts a form-js components list.</td></tr>
+      <tr><td>demo/mfe FormPanel</td><td>new Form() and importSchema(schema, answers).</td><td>JsonForms with schema, uischema, and data. onChange keeps data in memory. Save and Confirm send that data object.</td></tr>
+      <tr><td>demo/mfe/package.json</td><td>@bpmn-io/form-js-viewer.</td><td>The three @jsonforms packages. form-js leaves when sale, claim, and insurance have all moved.</td></tr>
+      <tr><td>Confirm</td><td>No server check of the fields.</td><td>The engine validates answers against schema with a Java JSON Schema library before withAnswer. Save stays partial and does not run required.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Diagram: boundary of the swap</h3>
+  <pre><code>flowchart LR
+  Rules[Flow rules unchanged]
+  Stores[MongoDB and Redis unchanged]
+  Schema[formSchema becomes JSON Schema plus UI schema]
+  Panel[Form panel uses JSON Forms]
+  Check[confirm validates the JSON Schema]
+  Rules --> Stores
+  Schema --> Panel
+  Schema --> Check</code></pre>
+  <p><img src="diagrams/engine-08-diagram-boundary-of-the-swap.png" alt="engine-08-diagram-boundary-of-the-swap"></p>
+
+  <h3>Document stored in a step</h3>
+  <p>formSchema remains one map on the step, so ProductResponse and StepResponse do not gain fields. The client reads renderer and picks the panel. productInfo of Insurance becomes:</p>
+  <pre><code>{
+  "stepKey": "productInfo",
+  "order": 1,
+  "formSchema": {
+    "renderer": "jsonforms",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "productLine": { "type": "string", "enum": ["auto", "home", "travel"] },
+        "plan": { "type": "string", "enum": ["basic", "standard", "premium"] },
+        "termMonths": { "type": "string", "enum": ["6", "12"] }
+      },
+      "required": ["productLine", "plan", "termMonths"]
+    },
+    "uischema": {
+      "type": "VerticalLayout",
+      "elements": [
+        { "type": "Control", "scope": "#/properties/productLine", "label": "Product line" },
+        { "type": "Control", "scope": "#/properties/plan", "label": "Plan" },
+        { "type": "Control", "scope": "#/properties/termMonths", "label": "Policy term" }
+      ]
+    }
+  }
+}</code></pre>
+  <p>Property names stay equal to the current form-js keys: productLine, plan, termMonths, and the same for the other steps. An open draft can prefill after the switch because Redis already stores those keys. Labels move to the UI schema. The business service should depend on the property names in schema, not on the labels.</p>
+  <table>
+    <thead>
+      <tr><th>form-js component</th><th>JSON Schema</th><th>JSON Forms control</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>textfield, textarea</td><td>string. Text area is a UI option, not a different data type.</td><td>Control. options.multi true for the address and the claim details.</td></tr>
+      <tr><td>number</td><td>number, with minimum when the form-js field had min.</td><td>Control.</td></tr>
+      <tr><td>select, radio</td><td>string with enum. The stored value stays the value, not the label.</td><td>Control. Radio is options.format radio.</td></tr>
+      <tr><td>checklist</td><td>array of string, with items.enum and uniqueItems.</td><td>Control. Selected values remain an array under selectedCoverages.</td></tr>
+      <tr><td>checkbox</td><td>boolean. required does not force true. Use const true when the box must be checked, as on confirmation.</td><td>Control.</td></tr>
+      <tr><td>datetime with subtype date</td><td>string with format date.</td><td>Control. The stored value is an ISO date, not a form-js date object.</td></tr>
+      <tr><td>text, the static sentence</td><td>No property. It is not an answer.</td><td>Label element in the UI schema.</td></tr>
+    </tbody>
+  </table>
+  <p>Date of birth is the one field whose stored shape can change. A draft saved with form-js before the switch may hold a different date value than format date. The migration should treat an old dateOfBirth that fails format as a field the customer must enter again. The other Insurance keys can be copied as they are.</p>
+
+  <h3>Phases</h3>
+  <p>Each phase ends with the current engine tests green, plus the new cases named in the phase. Do not delete form-js until the last phase. The running demo can keep sale and claim on form-js while Insurance is the pilot.</p>
+  <table>
+    <thead>
+      <tr><th>Phase</th><th>Work</th><th>Done when</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>1. Decouple the domain</td><td>FlowStep accepts either a non-empty components list or a JSON Schema object with non-empty properties. The error text stops assuming form-js when the document is the other shape. FlowFiles stays a pass-through of the map.</td><td>A unit test loads a step with schema and uischema and no components. sale.json still loads.</td></tr>
+      <tr><td>2. Pilot file</td><td>Add insurance-jsonforms.json, or a second productId such as insurance-v2, with the five steps translated and the same property names. Do not overwrite insurance.json until the panel can render both.</td><td>The seeder upserts the new product. GET /api/products returns renderer jsonforms and the schema.</td></tr>
+      <tr><td>3. Client panel</td><td>FormPanel reads renderer. jsonforms renders JsonForms. form-js stays on the branch where renderer is absent or form-js. Save still sends the data object. Confirm still calls a client-side check, then POST confirm.</td><td>A customer can open insurance-v2, fill productInfo, save, leave, and come back prefilled. sale still renders with form-js.</td></tr>
+      <tr><td>4. Server validation</td><td>On confirm only, when renderer is jsonforms, validate answers against schema with a Java JSON Schema implementation (networknt json-schema-validator is the usual choice). Failure is 400 INVALID_REQUEST and the pointer does not move. Save does not apply required. A form-js step skips this validator.</td><td>An orchestrator test confirms a jsonforms step with a missing required property and gets INVALID_REQUEST. A partial save of that step still returns 200.</td></tr>
+      <tr><td>5. Finish the catalog</td><td>Translate sale and claim. Point the existing product ids at the new documents when no open demo draft must be kept, or publish new product ids and retire the old ones by deleting their MongoDB documents.</td><td>The three products render with JSON Forms. FlowFilesTest matches the new sale schema.</td></tr>
+      <tr><td>6. Remove form-js</td><td>Delete the form-js branch in the panel, the dependency, and the components acceptance in FlowStep. One schema shape remains.</td><td>A step without schema.properties fails at load. The client has no @bpmn-io/form-js-viewer dependency.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Files a developer touches</h3>
+  <ul>
+    <li>domain/FlowStep.java in phase 1 and phase 6.</li>
+    <li>application/FlowOrchestrator.java confirm, in phase 4, calling a new validator before withAnswer. The validator is a new class next to the domain, not logic inside the controller.</li>
+    <li>api/ApiExceptionHandler.java only if the validator needs a field-level message. Reuse INVALID_REQUEST.</li>
+    <li>src/main/resources/flows/*.json in phases 2 and 5.</li>
+    <li>demo/mfe/src/FormPanel.jsx and package.json in phases 3 and 6. The API module does not change.</li>
+    <li>FlowOrchestratorTest and FlowFilesTest. MongoFlowCatalog, RedisDraftStore, and the draft records do not need edits for the renderer swap.</li>
+  </ul>
+
+  <h3>Risks to decide before phase 2</h3>
+  <ul>
+    <li>Publish insurance-v2 beside insurance, or replace insurance in place. Replacing in place changes the form under any Redis draft already open for that product id. A pilot product id avoids that.</li>
+    <li>required means "present on confirm", not "present on save". If the validator runs on save, the partial-save rule of this engine breaks.</li>
+    <li>enum values are the stored answers. Labels live in the UI schema. A business service that compared labels such as "Auto" would now see auto. The current form-js selects already store the value, so this matches the demo.</li>
+    <li>A boolean required property can be false and still be present. The confirmation checkbox needs const true, or the business service will accept an explicit false.</li>
+    <li>JSON Forms and form-js can share the screen only while FormPanel branches on renderer. One step must not mix components and schema.</li>
+  </ul>
+
+  <h2>Java classes</h2>
+  <p>This section is the handoff for a developer who has this page and the workflow-engine source, and needs to turn the demo into a component other flows can depend on. Every production class under src/main/java is listed. The rule of the design is that flow decisions stay in FlowOrchestrator and the domain types. HTTP, MongoDB, and Redis stay in the adapters. A production change that breaks that split will be hard to replace later.</p>
+  <p>There are no Spring Data repository interfaces. MongoDB is accessed by MongoFlowCatalog through the collection API. Redis is accessed by RedisDraftStore through StringRedisTemplate. FlowOrchestrator is not a @Component. OrchestratorConfig constructs it as a bean so tests can build the same class with in-memory ports and a fake clock.</p>
+
+  <h3>Where a production change belongs</h3>
+  <table>
+    <thead>
+      <tr><th>Change</th><th>Touch these classes</th><th>Leave these alone</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>A new flow rule, such as who may confirm or when the pointer moves</td><td>FlowOrchestrator, and Draft or FlowDefinition if the rule is a fact about those objects. Add a case to FlowOrchestratorTest.</td><td>Controllers, MongoFlowCatalog, RedisDraftStore. They should keep passing data through.</td></tr>
+      <tr><td>A new error the channel must handle</td><td>RequestException.Kind, the throw site, and the status map in ApiExceptionHandler.</td><td>The JSON shape of ApiError. Callers branch on code.</td></tr>
+      <tr><td>A new HTTP operation</td><td>A method on OrchestratorController or ProductCatalogController, a request or response record, and a method on FlowOrchestrator if the rule is new.</td><td>Domain objects should not gain JAX-RS or Spring annotations.</td></tr>
+      <tr><td>Server-side check of form answers</td><td>A new collaborator called by FlowOrchestrator.confirm before withAnswer. The schema is already on FlowStep.</td><td>ApiExceptionHandler and form-js. The browser check is not the server check.</td></tr>
+      <tr><td>Call the business service when the last step is confirmed</td><td>The Journey, which already receives pendingConfirmation. If the engine must notify someone, add a new port beside FlowCatalog and DraftStore and call it from confirm. Implement the port in infra.</td><td>Do not put an HTTP client inside FlowOrchestrator or inside a controller.</td></tr>
+      <tr><td>More than one open draft per product and customer</td><td>DraftStore method signatures, RedisDraftStore.key, every FlowOrchestrator method that takes customerId, and the request records. This is a cross-cutting change.</td><td>Do not encode a quote id only in the Redis key and leave the Java methods on product plus customer. The two will drift.</td></tr>
+      <tr><td>Another database for drafts or for the catalog</td><td>A new class that implements DraftStore or FlowCatalog. Register it in OrchestratorConfig instead of the current adapter.</td><td>FlowOrchestrator. It already depends only on the ports.</td></tr>
+      <tr><td>Publish flows without a restart</td><td>A new use case that calls FlowCatalog.save. FlowFiles already parses the JSON contract. FlowSeeder is the demo publisher, not the only way to save.</td><td>The document shape produced by FlowDocuments.toDocument. Readers depend on it.</td></tr>
+      <tr><td>Authentication</td><td>A filter or a gateway in front of the controllers. Pass the already trusted customer id into the existing methods.</td><td>Identity. It checks the shape of an id, not that the caller owns it.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Diagram: one request through the classes</h3>
+  <pre><code>flowchart TB
+  Controller[OrchestratorController]
+  Orch[FlowOrchestrator]
+  Definition[FlowDefinition and Draft]
+  Catalog[FlowCatalog]
+  Store[DraftStore]
+  Mongo[MongoFlowCatalog]
+  Redis[RedisDraftStore]
+  Errors[ApiExceptionHandler]
+  Controller --> Orch
+  Orch --> Definition
+  Orch --> Catalog
+  Orch --> Store
+  Catalog --> Mongo
+  Store --> Redis
+  Orch -.-> Errors</code></pre>
+  <p><img src="diagrams/engine-09-diagram-one-request-through-the-classes.png" alt="engine-09-diagram-one-request-through-the-classes"></p>
+
+  <h3>Class index</h3>
+  <table>
+    <thead>
+      <tr><th>Class</th><th>Package</th><th>Kind</th><th>Role</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>OrchestratorApplication</td><td>orchestrator</td><td>Spring Boot entry</td><td>Starts the process and enables OrchestratorProperties.</td></tr>
+      <tr><td>OrchestratorConfig</td><td>config</td><td>@Configuration</td><td>Builds the clock and the FlowOrchestrator bean.</td></tr>
+      <tr><td>OrchestratorProperties</td><td>config</td><td>@ConfigurationProperties</td><td>Holds orchestrator.draft-ttl and rejects a non-positive value.</td></tr>
+      <tr><td>FlowOrchestrator</td><td>application</td><td>Plain final class, a @Bean</td><td>All use cases and all flow rules.</td></tr>
+      <tr><td>FlowCatalog</td><td>application</td><td>Port interface</td><td>Load and save flow definitions.</td></tr>
+      <tr><td>DraftStore</td><td>application</td><td>Port interface</td><td>Load, save, and delete drafts.</td></tr>
+      <tr><td>DraftStep</td><td>application</td><td>Record</td><td>A draft plus the step being shown and that step's answers.</td></tr>
+      <tr><td>Confirmation</td><td>application</td><td>Record</td><td>Result of confirm. No next step means pending close.</td></tr>
+      <tr><td>FlowDefinition</td><td>domain</td><td>Record</td><td>One product flow. Enforces step order.</td></tr>
+      <tr><td>FlowStep</td><td>domain</td><td>Record</td><td>One step and its form-js schema.</td></tr>
+      <tr><td>Draft</td><td>domain</td><td>Record</td><td>One execution. Methods move answers and the pointer.</td></tr>
+      <tr><td>DraftStatus</td><td>domain</td><td>Enum</td><td>IN_PROGRESS or PENDING_CONFIRMATION.</td></tr>
+      <tr><td>StepAnswer</td><td>domain</td><td>Record</td><td>Payload of one step plus submittedAt.</td></tr>
+      <tr><td>Identity</td><td>domain</td><td>Final utility</td><td>Accepts or rejects product, customer, and step ids.</td></tr>
+      <tr><td>RequestException</td><td>domain</td><td>RuntimeException</td><td>A refused use case, with a Kind the API maps to HTTP.</td></tr>
+      <tr><td>ProductCatalogController</td><td>api</td><td>@RestController</td><td>GET /api/products.</td></tr>
+      <tr><td>OrchestratorController</td><td>api</td><td>@RestController</td><td>The draft operations under /api/products/{productId}.</td></tr>
+      <tr><td>ApiExceptionHandler</td><td>api</td><td>@RestControllerAdvice</td><td>Turns exceptions into the error JSON and the HTTP status.</td></tr>
+      <tr><td>ApiError</td><td>api</td><td>Record</td><td>Body of every error: code and message.</td></tr>
+      <tr><td>ProductResponse</td><td>api</td><td>Record</td><td>A flow as JSON, including every form schema.</td></tr>
+      <tr><td>DraftResponse</td><td>api</td><td>Record</td><td>A draft as JSON. Answers omit submittedAt.</td></tr>
+      <tr><td>StepResponse</td><td>api</td><td>Record</td><td>One step schema plus that step's answers.</td></tr>
+      <tr><td>DraftStepResponse</td><td>api</td><td>Record</td><td>Pairs DraftResponse and StepResponse.</td></tr>
+      <tr><td>ConfirmationResponse</td><td>api</td><td>Record</td><td>Draft, pendingConfirmation, and the next step or null.</td></tr>
+      <tr><td>OpenDraftRequest</td><td>api</td><td>Record</td><td>customerId and optional startFresh.</td></tr>
+      <tr><td>SaveStepRequest</td><td>api</td><td>Record</td><td>customerId and answers for save and confirm.</td></tr>
+      <tr><td>AckRequest</td><td>api</td><td>Record</td><td>customerId for acknowledge.</td></tr>
+      <tr><td>MongoFlowCatalog</td><td>infra.mongo</td><td>@Repository</td><td>FlowCatalog on collection flowConfigs.</td></tr>
+      <tr><td>FlowDocuments</td><td>infra.mongo</td><td>Package-private</td><td>Converts FlowDefinition to a MongoDB document and back.</td></tr>
+      <tr><td>RedisDraftStore</td><td>infra.redis</td><td>@Repository</td><td>DraftStore on one Redis string per draft.</td></tr>
+      <tr><td>StoredDraft</td><td>infra.redis</td><td>Package-private record</td><td>JSON shape stored in Redis.</td></tr>
+      <tr><td>FlowSeeder</td><td>infra.seed</td><td>@Component, ApplicationRunner</td><td>Upserts classpath flow files at startup.</td></tr>
+      <tr><td>FlowFiles</td><td>infra.seed</td><td>Public final utility</td><td>Parses and writes the flow JSON contract.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>OrchestratorApplication</h3>
+  <p>File: workflow-engine/src/main/java/com/demoworkflow/orchestrator/OrchestratorApplication.java. The main class. @SpringBootApplication scans this package and the packages under it, so every @Repository, @RestController, and @Component is picked up. @EnableConfigurationProperties(OrchestratorProperties.class) is required because the properties type is a record and is not a @Component. main calls SpringApplication.run. There is no other startup logic here. The seeder runs because it is an ApplicationRunner, after the context is up.</p>
+  <p>Production note: keep this class thin. Profile-specific beans belong in configuration classes, not in main.</p>
+
+  <h3>OrchestratorConfig</h3>
+  <p>File: config/OrchestratorConfig.java. Declares two beans. clock() returns Clock.systemUTC(), so expiresAt and submittedAt are UTC. flowOrchestrator() receives the FlowCatalog and DraftStore that Spring has already created (the Mongo and Redis adapters), the clock, and OrchestratorProperties, and passes properties.draftTtl() into the orchestrator.</p>
+  <p>Production note: this is the only place that chooses which catalog and which draft store the process uses. A second implementation of a port is activated by changing this bean, or by a @ConditionalOnProperty on the adapter, not by editing FlowOrchestrator. Tests do not load this class. FlowOrchestratorTest builds the orchestrator by hand.</p>
+
+  <h3>OrchestratorProperties</h3>
+  <p>File: config/OrchestratorProperties.java. Binds the prefix orchestrator. The only property is draftTtl, from orchestrator.draft-ttl. Spring converts the ISO-8601 duration 12h into a Duration. The compact constructor throws IllegalArgumentException when the value is missing, zero, or negative, so the process fails at startup instead of writing drafts that never expire.</p>
+  <p>Production note: a different retention is a configuration change. No Java edit is required. Per-product retention does not exist. Adding it means this record stops being the only source of the TTL, and FlowOrchestrator must receive the duration from somewhere else at write time.</p>
+
+  <h3>FlowOrchestrator</h3>
+  <p>File: application/FlowOrchestrator.java. Final class. This is the component to protect. Every use case the API exposes is a public method here. Private methods hold the guards. The class logs two events at info: a draft becomes pending, and a draft is closed. Both lines include productId, customerId, and flowId.</p>
+  <p>Constructor dependencies: FlowCatalog, DraftStore, Clock, Duration draftTtl. It stores the duration and applies it on every write. It does not read OrchestratorProperties itself.</p>
+  <ul>
+    <li>products() returns flows.findAll() with no sorting and no filtering.</li>
+    <li>product(productId) checks the id, then requireFlow. Missing catalog entry throws UNKNOWN_FLOW.</li>
+    <li>draft(productId, customerId) checks both ids, loads the flow, then requireDraft. Missing Redis key throws DRAFT_NOT_FOUND. It does not write, so it does not refresh the TTL.</li>
+    <li>open(productId, customerId, startFresh) loads the flow. When startFresh is true it deletes any current key and calls openNew. Otherwise it returns the existing draft viewed at currentStepKey, or openNew when there is no key. An existing pending draft is returned as-is. open does not refuse PENDING_CONFIRMATION. A caller that posts startFresh false on a pending draft receives the last step again and does not reset it.</li>
+    <li>step(productId, customerId, stepKey) loads the draft, ensureReached, and returns that step. Allowed while pending. Does not write.</li>
+    <li>save(...) calls requireMutable, so a pending draft throws DRAFT_CLOSED. ensureReached then withAnswer, then drafts.save with the full TTL. currentStepKey and furthestStepKey stay as they were. The answer map replaces the whole step payload. It is not merged field by field. A client that sends only one changed field wipes the other fields of that step.</li>
+    <li>confirm(...) also requires a mutable draft. The step must equal currentStepKey, or it throws STEP_NOT_CURRENT. It then requireStep, so a step key that is current in Redis but gone from the catalog throws UNKNOWN_STEP. One clock instant is used for submittedAt and for expiresAt. withAnswer stores the payload. next() looks for order plus one. When that step exists, advanceTo moves both pointers to it and the returned Confirmation carries the new DraftStep. When it does not exist, pending() sets PENDING_CONFIRMATION, the draft is saved, and the Confirmation carries a null next step.</li>
+    <li>acknowledge(...) loads the draft and requires PENDING_CONFIRMATION. Otherwise DRAFT_NOT_PENDING, and the key stays. On success it deletes the key. It does not check the business result. The caller is responsible for calling this only after the business service has accepted.</li>
+  </ul>
+  <p>Private guards: openNew creates a UUID flowId, both pointers on first(), status IN_PROGRESS, empty answers, expiry now plus TTL, then saves. view() resolves the step and attaches draft.payload(stepKey), which is an empty map when that step has never been saved. ensureReached calls requireStep and then reached. requireMutable throws DRAFT_CLOSED when status is pending. requireFlow and requireDraft are the 404 guards. copy() turns a null answer map into an empty map and otherwise copies it so the caller cannot mutate the stored map later. The API already rejects a null answers body, so the null branch is defense inside the core.</p>
+  <p>Production note: new rules go here, with a test in FlowOrchestratorTest that uses the in-memory catalog and draft store. Do not add Mongo or HTTP types to this file. A business-service port, if the engine must own the handoff, is a new constructor argument called only from the branch where next() is empty, after the pending draft has been saved. Save the draft before the call. If the call fails, the draft is still pending and ack has not been sent.</p>
+
+  <h3>FlowCatalog</h3>
+  <p>File: application/FlowCatalog.java. The port for definitions. find returns Optional by productId. findAll returns every flow the adapter has. save upserts by product id. The orchestrator only calls find and findAll. save is used by FlowSeeder. A future publish use case should call save on this interface and not talk to MongoDB.</p>
+  <p>Production note: the interface has no delete and no version. Retiring a product or pinning a draft to a flow version is a new method on this port, plus an adapter change. Do not add those queries only inside MongoFlowCatalog, or the core cannot be tested without MongoDB.</p>
+
+  <h3>DraftStore</h3>
+  <p>File: application/DraftStore.java. The port for drafts. find(productId, customerId) returns the draft or empty. save(draft, ttl) writes it and sets the TTL to the duration argument. delete removes the key. The orchestrator always passes the same draftTtl it was constructed with. The port accepts a Duration so a future per-write retention can vary without changing Redis types.</p>
+  <p>Production note: the identity of a draft on this port is the pair productId plus customerId. That pair is the production limit of one open execution. A quote id has to be added to these three methods, and then to every caller. RedisDraftStore.key must use the same identity. There is no list-by-customer method. A back-office screen of open drafts needs a new port method. Do not scan Redis from a controller.</p>
+
+  <h3>DraftStep</h3>
+  <p>File: application/DraftStep.java. Record of draft, step, and answers. answers is the payload of that step only, already extracted by Draft.payload. The API layer turns this record into DraftStepResponse. It has no behavior. Production code that needs "the form plus what the customer typed" should accept this type rather than re-reading Redis.</p>
+
+  <h3>Confirmation</h3>
+  <p>File: application/Confirmation.java. Record of the draft after confirm, and nextStep. pendingConfirmation() returns true when nextStep is null. FlowOrchestrator passes null only on the last step, after it has set the draft status to PENDING_CONFIRMATION. The API copies pendingConfirmation() into JSON. It does not read Draft.status for that boolean.</p>
+  <p>Production note: keep the null next step and the pending status together. A later change that returns a next step while the status is pending, or a null step while the status is still IN_PROGRESS, will lie to the channel. If a confirm needs to return both a summary and a next step, replace this record on purpose and update ConfirmationResponse in the same change.</p>
+
+  <h3>FlowDefinition</h3>
+  <p>File: domain/FlowDefinition.java. Record of productId, name, attributes, and steps. The compact constructor is the gate for catalog data. It rejects a blank productId, a blank name, and a missing or empty step list. Null attributes become an empty map. Steps are sorted by order and copied into an immutable list. Orders must be 1, 2, 3, with no gaps. Duplicate stepKey throws IllegalArgumentException. Those failures are not RequestException. A bad file fails the seeder and startup. A bad document already stored in MongoDB fails on read with an illegal state from FlowDocuments, which the API reports as 500.</p>
+  <ul>
+    <li>first() returns the step with the lowest order after sorting, which is order 1.</li>
+    <li>findStep returns empty when the key is absent.</li>
+    <li>requireStep throws UNKNOWN_STEP with the product id and the step key.</li>
+    <li>next returns the step whose order is current plus one, or empty on the last step. Confirm uses that empty result as "this was the last step".</li>
+    <li>reached returns true when the requested step's order is less than or equal to the furthest step's order. Both keys must exist, because both go through requireStep.</li>
+  </ul>
+  <p>Production note: branching, skipping a step, or a step that depends on an answer does not exist. next and reached are linear. A conditional flow is a change to these two methods and to confirm, with tests for each branch. attributes is the place a flow author can put metadata today. The engine never reads it. A rule that honors an attribute should read it inside FlowDefinition, not in the controller.</p>
+
+  <h3>FlowStep</h3>
+  <p>File: domain/FlowStep.java. Record of stepKey, order, and formSchema. The constructor rejects a blank stepKey, an order below 1, and a formSchema whose components value is missing, not a list, or empty. The schema map is copied and made unmodifiable. The engine does not inspect component keys, types, or validate blocks.</p>
+  <p>Production note: server-side validation of answers belongs next to this class, because the schema is here. A validator should take the schema and the answer map and return a RequestException of a new kind, or INVALID_REQUEST. Keep the schema as the author's JSON. Do not translate form-js into a second Java form model unless the channel stops using form-js.</p>
+
+  <h3>Draft</h3>
+  <p>File: domain/Draft.java. Record of flowId, productId, customerId, currentStepKey, furthestStepKey, status, answers, and expiresAt. answers is a map from step key to StepAnswer, copied and unmodifiable. Null becomes an empty map.</p>
+  <ul>
+    <li>withAnswer puts one StepAnswer under that step key, replacing any previous payload for the same step. Pointers and status are copied unchanged. expiresAt becomes the value passed in, which the orchestrator sets to now plus the TTL.</li>
+    <li>advanceTo sets both currentStepKey and furthestStepKey to the next key and forces status IN_PROGRESS. Answers are kept. This is why confirm of a middle step moves the furthest marker forward, and why a later edit of an earlier step cannot pull the marker backward: no method decreases furthestStepKey.</li>
+    <li>pending keeps both pointers, keeps answers, and sets PENDING_CONFIRMATION.</li>
+    <li>payload returns the answer map for one step, or an empty map. It does not return null.</li>
+    <li>payloads builds the map the API returns: step key to payload, without submittedAt.</li>
+  </ul>
+  <p>Production note: these three methods are the only legal transitions of a draft. Add a new transition as a method here so callers cannot assemble an illegal record by accident. The record constructor is still public, so a careless caller can build any combination. A stricter production version can narrow the constructor and keep the transition methods. Do not persist a Draft from a controller. Go through DraftStore.</p>
+
+  <h3>DraftStatus</h3>
+  <p>File: domain/DraftStatus.java. Two constants: IN_PROGRESS and PENDING_CONFIRMATION. Jackson stores the enum name in Redis and in the API. Renaming a constant is a stored-data break for every live draft and a contract break for every caller that compares the string. Add a new status only together with the transitions in Draft and the guards in FlowOrchestrator. There is no COMPLETED status. After ack the draft is gone, not stored as completed.</p>
+
+  <h3>StepAnswer</h3>
+  <p>File: domain/StepAnswer.java. Record of payload and submittedAt. The constructor copies the payload so later edits to the input map do not change the draft. submittedAt null throws IllegalArgumentException. The orchestrator always passes clock.instant().</p>
+  <p>Production note: submittedAt is the time of the last write of that step, not the time of the first write. It is kept in Redis and dropped by Draft.payloads, so clients do not see it. Exposing it is a change to DraftResponse, which today takes payloads() rather than the StepAnswer map. If an audit needs every historical payload, this record is the wrong place: it keeps only the latest one.</p>
+
+  <h3>Identity</h3>
+  <p>File: domain/Identity.java. Final class, private constructor. require(value, field) matches [A-Za-z0-9][A-Za-z0-9._-]{0,63}. Failure throws INVALID_REQUEST. The message names the field: productId, customerId, or stepKey. FlowOrchestrator is the only caller. Controllers do not call it. Bean Validation on the request records only checks that customerId is not blank and that answers is not null. A customer id with a space passes @NotBlank and fails here.</p>
+  <p>Production note: this is a syntactic check. It does not prove the customer exists or that the caller may act for that customer. Authentication stays outside. If a real customer id does not match this pattern, change the pattern once, here, and add a test. Do not weaken it in one controller.</p>
+
+  <h3>RequestException</h3>
+  <p>File: domain/RequestException.java. RuntimeException with a Kind. The kinds are UNKNOWN_FLOW, DRAFT_NOT_FOUND, UNKNOWN_STEP, INVALID_REQUEST, STEP_NOT_REACHED, STEP_NOT_CURRENT, DRAFT_CLOSED, and DRAFT_NOT_PENDING. The message is for humans. The kind is for callers. ApiExceptionHandler maps the kind to a status and copies both into ApiError.</p>
+  <p>Production note: add a kind when the channel must distinguish the failure. Update the switch in ApiExceptionHandler in the same change. An unmapped kind will not compile, because the switch is exhaustive. Do not throw generic IllegalStateException for a rule the channel can act on. That becomes HTTP 500 and the code INTERNAL.</p>
+
+  <h3>ProductCatalogController</h3>
+  <p>File: api/ProductCatalogController.java. @RestController on /api/products. One method, products(), mapped to GET. It calls orchestrator.products() and maps each FlowDefinition through ProductResponse.from. It does not catch errors. A broken document in MongoDB surfaces as 500 from the advice.</p>
+  <p>Production note: the list returns every schema of every product. That is convenient for the demo and heavy for a large catalog. A slimmer list is a new response type and a new method. Do not strip fields inside ProductResponse.from if the single-product GET still needs the full schema. The single-product GET lives on OrchestratorController, not here.</p>
+
+  <h3>OrchestratorController</h3>
+  <p>File: api/OrchestratorController.java. @RestController on /api/products/{productId}. It is a thin adapter. Each method checks the body with @Valid where there is a body, calls one orchestrator method, and maps the result.</p>
+  <ul>
+    <li>GET the product path calls product and returns ProductResponse.</li>
+    <li>GET /draft requires the customerId query parameter and returns DraftResponse. A missing query parameter never reaches the orchestrator. Spring raises MissingServletRequestParameterException, and the advice returns 400.</li>
+    <li>POST /drafts reads OpenDraftRequest.fresh() so a missing startFresh is false.</li>
+    <li>GET /draft/steps/{stepKey} calls step.</li>
+    <li>PUT /draft/steps/{stepKey} calls save.</li>
+    <li>POST /draft/steps/{stepKey}/confirm calls confirm and wraps the Confirmation.</li>
+    <li>POST /draft/ack returns void with @ResponseStatus(NO_CONTENT). There is no response body on success.</li>
+  </ul>
+  <p>Production note: do not put rules in this class. If a method starts branching on draft status, move that branch into FlowOrchestrator so the in-memory test covers it. Path variables are strings. Identity runs inside the orchestrator, after @Valid.</p>
+
+  <h3>ApiExceptionHandler</h3>
+  <p>File: api/ApiExceptionHandler.java. @RestControllerAdvice for the whole application. RequestException becomes the status from the kind and an ApiError of the kind name plus the exception message. MethodArgumentNotValidException becomes 400 INVALID_REQUEST and the first field error as "field is required", or "The request is invalid". MissingServletRequestParameterException becomes 400 and "name is required". HttpMessageNotReadableException becomes 400 and "The request body is not valid JSON." Any other Exception is logged at error and returned as 500 INTERNAL with "Internal engine error." The client never receives the stack trace.</p>
+  <p>Production note: the catch-all is why a Mongo or Redis outage looks like INTERNAL. A production operator will want those distinguished in logs, which already include the stack, and possibly as a dedicated code. Do not remove the catch-all. Without it, Spring's default error page can leak details. Do not map RequestException in the controllers as well. One mapping is enough.</p>
+
+  <h3>ApiError</h3>
+  <p>File: api/ApiError.java. Record of code and message. This is the error contract. The demo client reads message and, for the draft lookup only, treats HTTP 404 as an absent draft without reading the code. Other clients should branch on code. Message text can change. The code strings match RequestException.Kind names exactly, plus INVALID_REQUEST and INTERNAL.</p>
+
+  <h3>ProductResponse</h3>
+  <p>File: api/ProductResponse.java. Record of productId, name, attributes, and steps. The nested record StepConfigResponse holds stepKey, order, and formSchema. from copies the domain object field by field. The form schema is the same map stored in MongoDB. Nothing is added for the UI.</p>
+  <p>Production note: this record is public JSON. Adding a field is backward compatible for most JSON clients. Removing or renaming a field is not. Keep the mapping in from. Do not annotate the domain record with JSON names.</p>
+
+  <h3>DraftResponse</h3>
+  <p>File: api/DraftResponse.java. Record of flowId, productId, customerId, currentStepKey, furthestStepKey, status, expiresAt, resumable, and answers. from copies the draft and sets resumable to true on every call. answers comes from draft.payloads(), so it is step key to the latest field map, with no submittedAt.</p>
+  <p>Production note: resumable is reserved. Nothing in the engine sets it to false, because an expired draft is deleted by Redis and the next read is 404 rather than a non-resumable body. Use this flag only if a future store can return a draft that must not be continued. Until then, clients can ignore it. expiresAt in this body is whatever the store put on the draft. RedisDraftStore overwrites it from the remaining TTL on read.</p>
+
+  <h3>StepResponse</h3>
+  <p>File: api/StepResponse.java. Record of stepKey, order, formSchema, and answers for the single step being viewed. from reads the FlowStep inside the DraftStep and the answers map on that DraftStep. This is the object the client passes to form-js.</p>
+
+  <h3>DraftStepResponse</h3>
+  <p>File: api/DraftStepResponse.java. Record of draft and step. from wraps DraftResponse.from and StepResponse.from. Returned by open, by reading a step, and by save.</p>
+
+  <h3>ConfirmationResponse</h3>
+  <p>File: api/ConfirmationResponse.java. Record of draft, pendingConfirmation, and step. from sets step to null when Confirmation.nextStep is null, and sets pendingConfirmation from confirmation.pendingConfirmation(). On a non-final confirm, step is the next step, already loaded with any answers saved on it. On the final confirm, the client uses draft.answers for the full set and does not look at step.</p>
+
+  <h3>OpenDraftRequest</h3>
+  <p>File: api/OpenDraftRequest.java. Record of customerId and startFresh. customerId is @NotBlank. startFresh is Boolean, so it may be null when the JSON omits it. fresh() returns true only for Boolean.TRUE. false and null both mean resume-or-create. The JSON names are customerId and startFresh.</p>
+
+  <h3>SaveStepRequest</h3>
+  <p>File: api/SaveStepRequest.java. Record of customerId (@NotBlank) and answers (@NotNull). Used for both PUT save and POST confirm. An empty object is legal. The orchestrator replaces the step payload with that object. There is no @NotEmpty. A confirm with an empty object can move the pointer if the browser did not validate. Server-side validation is the production fix, not a stricter annotation alone, because a non-empty object can still miss a required component key.</p>
+
+  <h3>AckRequest</h3>
+  <p>File: api/AckRequest.java. Record of customerId, @NotBlank. No other field. The caller does not send the business result. The existence of a successful call means the caller wants the draft deleted, and the orchestrator deletes it only when the draft is pending.</p>
+
+  <h3>MongoFlowCatalog</h3>
+  <p>File: infra/mongo/MongoFlowCatalog.java. @Repository and the only FlowCatalog implementation. COLLECTION is flowConfigs. It uses MongoTemplate.getCollection, not a Spring Data repository. find queries _id equal to the productId and converts the document with FlowDocuments.toFlow. findAll iterates the whole collection. Order is the order MongoDB returns. save replaceOne with upsert, filter on _id, document from FlowDocuments.toDocument.</p>
+  <p>Production note: indexes are not created by this class. _id is already indexed. A query by attribute would need an index and a new port method. Connection settings come from spring.data.mongodb.uri. This class does not set pool, timeout, or credentials. Do not hard-code a pool here. Put credentials in the URI or in the Spring configuration for the environment. Delete of a product is not implemented. A retire operation is a new method that deletes by _id.</p>
+
+  <h3>FlowDocuments</h3>
+  <p>File: infra/mongo/FlowDocuments.java. Package-private. Not a Spring bean. toDocument writes the FlowDefinition through FlowFiles.write, parses that JSON into a BSON Document, and sets _id to the productId. The body still contains productId as well. toFlow copies the document, removes _id, and parses the relaxed JSON back through FlowFiles.read. A document that cannot be read throws IllegalStateException with the message "The flow configuration stored in MongoDB cannot be read", which the advice turns into 500.</p>
+  <p>Production note: this class is the storage compatibility boundary. A field renamed in FlowFiles.FlowFile must be readable here, or existing documents break. There is no schema version on the MongoDB document beyond whatever the author put in attributes. A breaking change to the stored shape needs a migration. Keep _id equal to productId. find depends on that.</p>
+
+  <h3>RedisDraftStore</h3>
+  <p>File: infra/redis/RedisDraftStore.java. @Repository and the only DraftStore implementation. key(productId, customerId) returns sale: plus the product id plus a colon plus the customer id. The method is package-private and static so StoredDraftTest can assert the key without a Redis server. find does GET. A missing value returns empty. When the value exists, it reads the remaining TTL with getExpire in seconds and sets expiresAt to now plus that TTL when the TTL is positive. Otherwise it keeps the expiresAt stored inside the JSON. save does SET with the Duration TTL, which replaces the value and the expiry together. delete removes the key. JSON errors throw IllegalStateException and become 500.</p>
+  <p>Production note: the key method is the single place the key format exists. Change it only together with the port identity. A deploy that changes the key format orphans every live draft under the old keys. Those old keys still expire on their own. Redis authentication, TLS, and the host come from Spring. This class does not configure them. The demo compose file does not persist Redis to a volume. A production Redis needs persistence or an accepted loss of drafts on failover, because the drafts are not copied to MongoDB.</p>
+
+  <h3>StoredDraft</h3>
+  <p>File: infra/redis/StoredDraft.java. Package-private record. Fields: flowId, productId, customerId, currentStepKey, furthestStepKey, status, answers, expiresAt. Nested record StoredAnswer holds payload and submittedAt. from copies a Draft into this shape. toDraft rebuilds a Draft. The expiresAt argument of toDraft wins when it is non-null, which is how the remaining TTL replaces the stored instant. When answers is null, toDraft uses an empty map.</p>
+  <p>Production note: this record is the Redis schema. Jackson writes the enum as its name and the instants as ISO-8601 timestamps because the application registers the Java time module through Spring Boot. Adding a required field without a default will make every existing key fail on read. New fields should be optional, or a migration should rewrite keys. There is no format version field today. Adding one is the safe first step before a breaking change.</p>
+
+  <h3>FlowSeeder</h3>
+  <p>File: infra/seed/FlowSeeder.java. @Component and ApplicationRunner. After startup it resolves classpath:flows/*.json, parses each stream with FlowFiles.read, and calls catalog.save. It logs "Flow configuration stored in MongoDB: " plus the product id. It does not delete products that are no longer in the folder. A duplicate productId in two files ends as one document. The last file processed wins. The order of classpath resources is not a business order.</p>
+  <p>Production note: this runner is a demo publisher. A mature component can keep it for local and test environments and disable it in production with a property, once a real publish path calls FlowCatalog.save. Leaving it enabled in production means a deploy overwrites those product ids with the files baked into the jar. That is useful for a controlled catalog and dangerous if operations have edited MongoDB by hand. Choose one publisher.</p>
+
+  <h3>FlowFiles</h3>
+  <p>File: infra/seed/FlowFiles.java. Public, because FlowDocuments and the tests call it. read from an InputStream or a String builds a FlowDefinition. write serializes a FlowDefinition back to JSON. The nested records FlowFile and StepFile are the JSON contract: productId, name, attributes, steps, and on each step stepKey, order, and formSchema. Unknown JSON properties are ignored only if the ObjectMapper is configured to ignore them. Spring Boot's Jackson does not fail on unknown properties by default, so an extra field in a flow file is dropped on read and will not be written back.</p>
+  <p>Production note: treat FlowFile as a published schema. Authors of sale.json, claim.json, and insurance.json depend on these names. A rename requires every file and every MongoDB document. Validation of the business content of a component stays out of this parser. This class delegates structural rules to the FlowDefinition and FlowStep constructors, which run inside toDefinition.</p>
+
+  <h3>Tests that lock the behavior</h3>
+  <p>The test classes are not part of the runtime. They are the spec a developer should extend in the same change as a rule. They live under workflow-engine/src/test/java/com/demoworkflow/orchestrator.</p>
+  <ul>
+    <li>FlowOrchestratorTest builds FlowOrchestrator with an in-memory FlowCatalog, an in-memory DraftStore, and a mutable clock. It covers resume, save without advancing, edit of an earlier step, pending on the last confirm, ack deleting only the draft, TTL not moving on resume, startFresh, steps not yet reached, ack too early, unknown product, missing draft, and two customers. The in-memory doubles are private classes inside this test. Copy that style for a new rule. Do not boot MongoDB for a rule test.</li>
+    <li>OrchestratorControllerTest is a @WebMvcTest of OrchestratorController with FlowOrchestrator mocked. It checks the JSON of a product, of save, of a pending confirm, of 404, and of 409. It does not prove the rules. It proves the mapping.</li>
+    <li>ProductCatalogControllerTest is a @WebMvcTest of the list endpoint. It checks that the mocked list is returned as JSON.</li>
+    <li>FlowFilesTest reads src/main/resources/flows/sale.json from the classpath and checks the product id, the five step keys, the channel attribute, and the first component key.</li>
+    <li>FlowDocumentsTest reads sale.json, converts it to a MongoDB document and back, and checks that the schema and the attributes survive.</li>
+    <li>StoredDraftTest checks the Redis key sale:sale:customer-1, the JSON round trip, the restored payload, and the preserved submittedAt.</li>
+  </ul>
+  <p>A production change that does not add or adjust one of these tests is unfinished. The in-memory orchestrator test is the one that should fail when a flow rule regresses.</p>
+
+  <h2>Configuration and operations</h2>
+  <table>
+    <thead>
+      <tr><th>Setting</th><th>Demo value</th><th>Effect</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>server.port</td><td>8080</td><td>HTTP port of the engine.</td></tr>
+      <tr><td>spring.data.mongodb.uri</td><td>mongodb://localhost:27017/workflow-engine</td><td>Database of flowConfigs. No credentials in the demo URI.</td></tr>
+      <tr><td>spring.data.redis.host</td><td>localhost</td><td>Redis host.</td></tr>
+      <tr><td>spring.data.redis.port</td><td>6379</td><td>Redis port.</td></tr>
+      <tr><td>spring.data.redis.timeout</td><td>2s</td><td>Redis command timeout.</td></tr>
+      <tr><td>orchestrator.draft-ttl</td><td>12h</td><td>TTL applied on every draft write. Must be a positive duration.</td></tr>
+      <tr><td>management.endpoint.health</td><td>show-details always</td><td>GET /actuator/health.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>Changing a flow file is visible after the next startup upsert, or immediately if the same document is written to flowConfigs. The running process does not reload classpath files by itself.</li>
+    <li>Removing a product from the demo requires deleting the JSON file, deleting the leftover copy under target/classes/flows or running a clean build, and deleting the MongoDB document. Otherwise GET /api/products still returns it.</li>
+    <li>Losing Redis loses drafts only. Customers start again from step 1. Issued business records are not in Redis.</li>
+    <li>Losing MongoDB loses the catalog. Drafts in Redis would then fail when the engine tries to load the flow, because every draft operation loads the product first.</li>
+    <li>The engine jar is the Spring Boot application produced from workflow-engine. The demo client build is npm run build in demo/mfe and is not required to run the engine.</li>
+  </ul>
+</body>
+</html>
